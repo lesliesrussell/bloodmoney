@@ -4,7 +4,7 @@ BloodMoney is a smart-contract platform for contracts written in Blood,
 with BloodToken as its native asset. The repository includes a local executor,
 WASM contracts, and a four-validator CometBFT testnet.
 
-[Website preview](site/index.html) · [Operator guide](site/operators.html) ·
+[Project website](https://lesliesrussell.github.io/bloodmoney/) · [Operator guide](site/operators.html) ·
 [Release runbook](release/OPERATIONS.md)
 
 The v0.1 macOS arm64 bundle passed a four-validator rehearsal on one host.
