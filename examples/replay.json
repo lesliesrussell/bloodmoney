@@ -1,0 +1,23 @@
+{
+  "genesis": [{"account": 1, "amount": 100}],
+  "blocks": [
+    {
+      "timestamp": 100,
+      "gas_limit": 25,
+      "transactions": [
+        {"signer":1,"nonce":0,"command":{"OpenEscrow":{"payee":2,"amount":40,"deadline":110}}},
+        {"signer":1,"nonce":1,"command":{"Transfer":{"to":2,"amount":10}}}
+      ]
+    },
+    {
+      "timestamp": 109,
+      "gas_limit": 55,
+      "transactions": [
+        {"signer":1,"nonce":0,"command":{"Transfer":{"to":2,"amount":10}}},
+        {"signer":1,"nonce":1,"command":{"ReleaseEscrow":{"id":0}}},
+        {"signer":2,"nonce":0,"command":{"Transfer":{"to":3,"amount":15}}}
+      ]
+    }
+  ],
+  "accounts": [1, 2, 3]
+}

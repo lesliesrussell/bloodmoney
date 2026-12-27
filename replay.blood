@@ -1,0 +1,129 @@
+namespace bloodmoney.replay
+
+@derive(std.Json)
+struct Chain {
+    genesis: Vec<bloodmoney.token.Allocation>,
+    blocks: Vec<Block>,
+    accounts: Vec<u64>,
+}
+
+@derive(std.Json)
+struct Block {
+    timestamp: u64,
+    gas_limit: u64,
+    fees: Option<FeePolicy> = .None,
+    transactions: Vec<BlockTransaction>,
+}
+
+@derive(std.Json)
+struct FeePolicy {
+    treasury: u64,
+    gas_price: u64,
+}
+
+@derive(std.Json)
+struct BlockTransaction {
+    signer: u64,
+    nonce: u64,
+    gas_limit: Option<u64> = .None,
+    command: bloodmoney.Command,
+}
+
+@derive(std.Json)
+struct BlockReceipts {
+    height: u64,
+    timestamp: u64,
+    gas_used: u64,
+    receipts: Vec<bloodmoney.Receipt>,
+}
+
+@derive(std.Json)
+struct ReplayResult {
+    blocks: Vec<BlockReceipts>,
+    total_supply: u64,
+    locked_supply: u64,
+    accounts: Vec<bloodmoney.AccountState>,
+}
+
+@derive(Show)
+enum ReplayError { TimeRegression { height: u64, previous: u64, timestamp: u64 } }
+
+fn execute_block(mut ledger: bloodmoney.Ledger, height: u64, block: Block) -> BlockReceipts needs { bloodmoney.guest.Runtime } fails { bloodmoney.RuntimeUnavailable } {
+    let receipts: Vec<bloodmoney.Receipt> = []
+    let gas = bloodmoney.BlockGas { limit: block.gas_limit }
+    for tx in block.transactions {
+        receipts.push(execute_transaction(mut ledger, mut gas, block.timestamp, block.fees, tx)?)
+    }
+    BlockReceipts { height, timestamp: block.timestamp, gas_used: gas.used, receipts: move receipts }
+}
+
+fn execute_transaction(mut ledger: bloodmoney.Ledger, mut gas: bloodmoney.BlockGas, timestamp: u64, policy: Option<FeePolicy>, tx: BlockTransaction) -> bloodmoney.Receipt needs { bloodmoney.guest.Runtime } fails { bloodmoney.RuntimeUnavailable } {
+    let cost = bloodmoney.Command.cost(tx.command)
+    if cost > (tx.gas_limit ?? std.u64.MAX) {
+        return bloodmoney.rejected("TransactionOutOfGas")
+    }
+    if cost > gas.limit - gas.used {
+        return bloodmoney.rejected("OutOfGas")
+    }
+    let fee: Option<u64> = if policy is .Some(fees) {
+        try {
+            .Some(bloodmoney.Ledger.charge_fee(mut ledger, tx.signer, tx.nonce, fees.treasury, fees.gas_price, cost)?)
+        } catch {
+            error => return bloodmoney.rejected("$error")
+        }
+    } else {
+        .None
+    }
+
+    gas.used = gas.used + cost
+    let receipt = bloodmoney.dispatch(mut ledger, tx.signer, tx.nonce, timestamp, tx.command)?
+    if fee.is_some() && receipt.error.is_some() {
+        bloodmoney.Ledger.consume_failed_nonce(mut ledger, tx.signer, tx.nonce)
+    }
+    receipt.fee = fee
+    move receipt
+}
+
+fn replay(chain: Chain) -> ReplayResult needs { bloodmoney.guest.Runtime } fails { ReplayError, bloodmoney.token.Error, bloodmoney.RuntimeUnavailable } {
+    let ledger = bloodmoney.Ledger.from_genesis(chain.genesis)?
+    let blocks: Vec<BlockReceipts> = []
+    let previous: u64 = 0
+    for block in chain.blocks {
+        let height = blocks.len() + 1
+        if block.timestamp < previous { fail .TimeRegression { height, previous, timestamp: block.timestamp } }
+        blocks.push(execute_block(mut ledger, height, block)?)
+        previous = block.timestamp
+    }
+    ReplayResult {
+        blocks: move blocks,
+        total_supply: ledger.total_supply(),
+        locked_supply: ledger.locked_supply(),
+        accounts: bloodmoney.account_states(ledger, chain.accounts),
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, bloodmoney.token.Error } {
+    provide { bloodmoney.guest.Runtime } {
+        run_replay()?
+    }
+}
+
+fn run_replay() -> u8 needs { std.sys.Stdio, bloodmoney.guest.Runtime } fails { std.sys.IoError, std.Malformed, std.json.Bad, bloodmoney.token.Error } {
+    let input = std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
+    let chain = std.json.decode<Chain>(input)?
+    try {
+        let result = replay(chain)?
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+        0
+    } catch {
+        ReplayError.TimeRegression { height, previous, timestamp } => {
+            std.sys.Stdio.eprintln("Block $height timestamp $timestamp precedes $previous")
+            1
+        }
+        bloodmoney.RuntimeUnavailable { .. } => {
+            std.sys.Stdio.eprintln("Contract runtime unavailable")
+            1
+        }
+        _ => ?
+    }
+}

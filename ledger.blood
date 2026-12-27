@@ -1,0 +1,320 @@
+namespace bloodmoney
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Status { Proposed, Active, Redeemed, Revoked }
+
+@derive(Copy, Eq, Show)
+pub enum Action { Accept, Redeem, Revoke }
+
+@derive(Copy, Eq, Show)
+pub enum Rejection { InvalidProposal, UnknownOath, InvalidFeePolicy, FeeOverflow, FeeInsufficientBalance, InvalidRegistration, AccountRegistered, AccountInUse, KeyRegistered, InvalidEscrow, UnknownEscrow, UnknownContract, ContractManaged, InvalidModule, GuestRejected, GuestTrapped, InvalidGuestResult, RuntimeUnavailable, EscrowNotMature, Unauthorized, InvalidTransition, Expired, StaleNonce, NonceExhausted, Token(bloodmoney.token.Error) }
+
+pub struct Proposal {
+    subject: u64,
+    claim: str,
+    expires_at: u64,
+}
+
+@derive(std.Json)
+pub struct Oath {
+    priv issuer: u64,
+    priv subject: u64,
+    priv claim: str,
+    priv expires_at: u64,
+    priv status: Status,
+}
+
+pub struct Ledger {
+    priv oaths: Vec<Oath>,
+    priv escrows: Vec<bloodmoney.escrow.State>,
+    priv contracts: Vec<str>,
+    priv programs: Vec<Program>,
+    priv registrations: Map<u64, str>,
+    priv registered_keys: Set<str>,
+    priv balances: bloodmoney.token.Balances,
+    priv nonces: Map<u64, u64>,
+}
+
+pub fn Ledger.new() -> Ledger {
+    Ledger { oaths: [], escrows: [], contracts: [], programs: [], registrations: Map.new<u64, str>(), registered_keys: Set.new<str>(), balances: bloodmoney.token.Balances.empty(), nonces: Map.new<u64, u64>() }
+}
+
+pub fn Ledger.from_genesis(allocations: [bloodmoney.token.Allocation]) -> Ledger fails { bloodmoney.token.Error } {
+    let ledger = Ledger.new()
+    ledger.balances = bloodmoney.token.Balances.from_genesis(allocations)?
+    ledger
+}
+
+pub fn Ledger.balance(ledger: Ledger, account: u64) -> u64 {
+    ledger.balances.balance(account)
+}
+
+pub fn Ledger.total_supply(ledger: Ledger) -> u64 {
+    ledger.balances.total_supply()
+}
+
+pub fn Ledger.transfer(mut ledger: Ledger, signer: u64, nonce: u64, to: u64, amount: u64) fails { Rejection } {
+    ledger.check_nonce(signer, nonce)?
+    try { ledger.balances.transfer(signer, to, amount)? } catch { e => fail .Token(e) }
+    ledger.nonces.insert(signer, nonce + 1)
+}
+
+// The signed transaction boundary verifies the new key's proof before dispatch.
+fn Ledger.register_account(mut ledger: Ledger, sponsor: u64, nonce: u64, account: u64, public_key: str, amount: u64) fails { Rejection } {
+    Ledger.check_nonce(ledger, sponsor, nonce)?
+    if account == 0 || account == sponsor || public_key.len() != 59 { fail .InvalidRegistration }
+    if ledger.registrations.contains(account) { fail .AccountRegistered }
+    if ledger.registered_keys.contains(public_key) { fail .KeyRegistered }
+    if ledger.balance(account) != 0 || ledger.next_nonce(account) != 0 { fail .AccountInUse }
+    if amount > 0 {
+        try { ledger.balances.transfer(sponsor, account, amount)? } catch { e => fail .Token(e) }
+    }
+    ledger.registrations.insert(account, public_key.clone())
+    let _ = ledger.registered_keys.insert(public_key.clone())
+    ledger.nonces.insert(sponsor, nonce + 1)
+}
+
+fn Ledger.charge_fee(mut ledger: Ledger, signer: u64, nonce: u64, treasury: u64, price: u64, cost: u64) -> u64 fails { Rejection } {
+    Ledger.check_nonce(ledger, signer, nonce)?
+    if treasury == 0 || price == 0 { fail .InvalidFeePolicy }
+    if price > std.u64.MAX / cost { fail .FeeOverflow }
+    let fee = price * cost
+    if ledger.balance(signer) < fee { fail .FeeInsufficientBalance }
+    if signer != treasury {
+        try { ledger.balances.transfer(signer, treasury, fee)? } catch { e => fail .Token(e) }
+    }
+    fee
+}
+
+// Successful commands advance their own nonce. A fee-paying failure does so here.
+fn Ledger.consume_failed_nonce(mut ledger: Ledger, signer: u64, nonce: u64) {
+    ledger.nonces.insert(signer, nonce + 1)
+}
+
+pub fn Ledger.locked_supply(ledger: Ledger) -> u64 {
+    ledger.balances.locked_supply()
+}
+
+pub fn Ledger.deploy_escrow(mut ledger: Ledger, signer: u64, nonce: u64, module: str) -> u64 needs { bloodmoney.guest.Runtime } fails { Rejection } {
+    ledger.check_nonce(signer, nonce)?
+    if module.is_empty() || module.len() > 131072 { fail .InvalidModule }
+    let result = bloodmoney.guest.validate(module)
+    if result == -1 { fail .RuntimeUnavailable }
+    if result != 0 { fail .InvalidModule }
+    let id = ledger.contracts.len()
+    ledger.contracts.push(module.clone())
+    ledger.nonces.insert(signer, nonce + 1)
+    id
+}
+
+pub fn Ledger.open_escrow(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, terms: EscrowTerms) -> u64 fails { Rejection } {
+    open_vault(mut ledger, signer, nonce, now, terms, .None)?
+}
+
+pub fn Ledger.fund_contract(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, terms: EscrowTerms, contract: u64) -> u64 fails { Rejection } {
+    if contract >= ledger.contracts.len() { fail .UnknownContract }
+    open_vault(mut ledger, signer, nonce, now, terms, .Some(contract))?
+}
+
+priv fn open_vault(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, terms: EscrowTerms, contract: Option<u64>) -> u64 fails { Rejection } {
+    ledger.check_nonce(signer, nonce)?
+    let escrow = provide { TransactionContext(signer.clone(), now.clone()) } {
+        bloodmoney.escrow.State.open(terms, contract)?
+    }
+    let id = ledger.escrows.len()
+    if id > std.u64.MAX / 2 { fail .InvalidEscrow }
+    try { ledger.balances.lock(id, signer, terms.amount)? } catch { e => fail .Token(e) }
+    ledger.escrows.push(move escrow)
+    ledger.nonces.insert(signer, nonce + 1)
+    id
+}
+
+pub fn Ledger.settle_escrow(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, id: u64, action: EscrowAction) -> EscrowStatus fails { Rejection } {
+    ledger.check_nonce(signer, nonce)?
+    if id >= ledger.escrows.len() { fail .UnknownEscrow }
+    let escrow = ledger.escrows[id]
+    if escrow.contract.is_some() { fail .ContractManaged }
+    let payout = provide { TransactionContext(signer.clone(), now.clone()) } {
+        bloodmoney.escrow.State.settlement(escrow, action)?
+    }
+    finish_escrow(mut ledger, signer, nonce, id, payout)?
+}
+
+pub fn Ledger.call_contract(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, id: u64, action: u32) -> EscrowStatus needs { bloodmoney.guest.Runtime } fails { Rejection } {
+    ledger.check_nonce(signer, nonce)?
+    if id >= ledger.escrows.len() { fail .UnknownEscrow }
+    let escrow = ledger.escrows[id]
+    let .Some(contract) = escrow.contract else { fail .UnknownContract }
+    if escrow.status != .Funded { fail .InvalidTransition }
+    if action != 1 && action != 2 { fail .InvalidGuestResult }
+    let result = bloodmoney.guest.settle(ledger.contracts[contract], signer, now, escrow.depositor, escrow.deadline, action)
+    let payout: bloodmoney.escrow.Payout = match result {
+        1 => .ToPayee
+        2 => .ToDepositor
+        0 => fail .GuestRejected
+        -1 => fail .RuntimeUnavailable
+        -3 => fail .GuestTrapped
+        _ => fail .InvalidGuestResult
+    }
+    finish_escrow(mut ledger, signer, nonce, id, payout)?
+}
+
+priv fn finish_escrow(mut ledger: Ledger, signer: u64, nonce: u64, id: u64, payout: bloodmoney.escrow.Payout) -> EscrowStatus fails { Rejection } {
+    let escrow = ledger.escrows[id]
+    let recipient = match payout {
+        .ToPayee => escrow.payee
+        .ToDepositor => escrow.depositor
+    }
+    try { ledger.balances.release(id, recipient)? } catch { e => fail .Token(e) }
+    let status = bloodmoney.escrow.State.record_settlement(mut ledger.escrows[id], payout)
+    ledger.nonces.insert(signer, nonce + 1)
+    status
+}
+
+pub fn Oath.issuer(oath: Oath) -> u64 { oath.issuer }
+pub fn Oath.subject(oath: Oath) -> u64 { oath.subject }
+pub fn Oath.claim(oath: Oath) -> str { oath.claim.clone() }
+pub fn Oath.expires_at(oath: Oath) -> u64 { oath.expires_at }
+pub fn Oath.status(oath: Oath) -> Status { oath.status }
+
+pub fn Ledger.get(ledger: Ledger, id: u64) -> Option<view Oath> {
+    ledger.oaths.get_view(id)
+}
+
+pub fn Ledger.next_nonce(ledger: Ledger, account: u64) -> u64 {
+    ledger.nonces.lookup(account) ?? 0
+}
+
+fn Ledger.check_nonce(ledger: Ledger, signer: u64, nonce: u64) fails { Rejection } {
+    if signer == 0 { fail .Unauthorized }
+    if nonce != ledger.next_nonce(signer) { fail .StaleNonce }
+    if nonce == std.u64.MAX { fail .NonceExhausted }
+}
+
+// The host supplies the authenticated signer and deterministic block time.
+pub fn Ledger.propose(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, proposal: Proposal) -> u64 fails { Rejection } {
+    ledger.check_nonce(signer, nonce)?
+    if proposal.subject == 0 || proposal.claim.is_empty() || proposal.claim.len() > 4096 || proposal.expires_at <= now {
+        fail .InvalidProposal
+    }
+    let id = ledger.oaths.len()
+    ledger.oaths.push(Oath {
+        issuer: signer,
+        subject: proposal.subject,
+        claim: proposal.claim.clone(),
+        expires_at: proposal.expires_at,
+        status: .Proposed,
+    })
+    ledger.nonces.insert(signer, nonce + 1)
+    id
+}
+
+pub fn Ledger.apply(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, id: u64, action: Action) -> Status fails { Rejection } {
+    ledger.check_nonce(signer, nonce)?
+    if id >= ledger.oaths.len() { fail .UnknownOath }
+    let status = transition(ledger.oaths[id], signer, now, action)?
+    ledger.oaths[id].status = status
+    ledger.nonces.insert(signer, nonce + 1)
+    status
+}
+
+priv fn transition(oath: Oath, signer: u64, now: u64, action: Action) -> Status fails { Rejection } {
+    match action {
+        .Accept => {
+            if signer != oath.subject { fail .Unauthorized }
+            if oath.status != .Proposed { fail .InvalidTransition }
+            if now >= oath.expires_at { fail .Expired }
+            .Active
+        }
+        .Redeem => {
+            if signer != oath.subject { fail .Unauthorized }
+            if oath.status != .Active { fail .InvalidTransition }
+            if now >= oath.expires_at { fail .Expired }
+            .Redeemed
+        }
+        .Revoke => {
+            if signer != oath.issuer { fail .Unauthorized }
+            if oath.status != .Proposed { fail .InvalidTransition }
+            .Revoked
+        }
+    }
+}
+
+@derive(std.Json)
+struct NonceEntry {
+    account: u64,
+    next: u64,
+}
+
+@derive(std.Json)
+struct Registration {
+    account: u64,
+    public_key: str,
+}
+
+@derive(std.Json)
+struct LedgerSnapshot {
+    oaths: Vec<Oath>,
+    escrows: Vec<bloodmoney.escrow.State>,
+    contracts: Vec<str> = [],
+    @std.Json(omit_empty) programs: Vec<Program> = [],
+    @std.Json(omit_empty) registrations: Vec<Registration> = [],
+    balances: bloodmoney.token.Snapshot,
+    nonces: Vec<NonceEntry>,
+}
+
+fn Ledger.snapshot(move ledger: Ledger) -> LedgerSnapshot {
+    let nonces: Vec<NonceEntry> = []
+    for account in ledger.nonces.keys_view() {
+        nonces.push(NonceEntry { account, next: ledger.next_nonce(account) })
+    }
+    let registrations: Vec<Registration> = []
+    for account in ledger.registrations.keys_view() {
+        let .Some(public_key) = ledger.registrations.lookup(account) else { continue }
+        registrations.push(Registration { account, public_key: move public_key })
+    }
+    LedgerSnapshot {
+        oaths: move ledger.oaths,
+        escrows: move ledger.escrows,
+        contracts: move ledger.contracts,
+        programs: move ledger.programs,
+        registrations: move registrations,
+        balances: ledger.balances.snapshot(),
+        nonces: move nonces,
+    }
+}
+
+fn Ledger.restore(move snapshot: LedgerSnapshot) -> Option<Ledger> {
+    let .Some(balances) = bloodmoney.token.Balances.restore(snapshot.balances) else { return .None }
+    let nonces = Map.new<u64, u64>()
+    for entry in snapshot.nonces {
+        if entry.account == 0 || entry.next == 0 || nonces.contains(entry.account) { return .None }
+        nonces.insert(entry.account, entry.next)
+    }
+
+    let registrations = Map.new<u64, str>()
+    let registered_keys = Set.new<str>()
+    for entry in snapshot.registrations {
+        if entry.account == 0 || entry.public_key.len() != 59 || registrations.contains(entry.account) {
+            return .None
+        }
+        if !registered_keys.insert(entry.public_key.clone()) { return .None }
+        registrations.insert(entry.account, entry.public_key.clone())
+    }
+
+    let funded_count: u64 = 0
+    for id in 0..snapshot.escrows.len() {
+        let escrow = snapshot.escrows[id]
+        if escrow.contract is .Some(contract) && contract >= snapshot.contracts.len() { return .None }
+        let funded = escrow.status == .Funded
+        if funded != balances.is_funded(id) { return .None }
+        if funded { funded_count = funded_count + 1 }
+    }
+    for id in 0..snapshot.programs.len() {
+        let program = snapshot.programs[id]
+        if program.deployer == 0 || program.storage.len() != 8 { return .None }
+        if balances.program_balance(id) > 0 { funded_count = funded_count + 1 }
+    }
+    if funded_count != balances.vault_count() { return .None }
+    .Some(Ledger { oaths: move snapshot.oaths, escrows: move snapshot.escrows, contracts: move snapshot.contracts, programs: move snapshot.programs, registrations: move registrations, registered_keys: move registered_keys, balances: move balances, nonces: move nonces })
+}

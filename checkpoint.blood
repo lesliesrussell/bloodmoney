@@ -1,0 +1,90 @@
+namespace bloodmoney.checkpoint
+
+@derive(std.Json)
+struct Snapshot {
+    version: u64,
+    height: u64,
+    timestamp: u64,
+    ledger: bloodmoney.LedgerSnapshot,
+}
+
+@derive(std.Json)
+struct Request {
+    genesis: Option<Vec<bloodmoney.token.Allocation>>,
+    checkpoint: Option<Snapshot>,
+    block: Option<bloodmoney.replay.Block>,
+    accounts: Vec<u64>,
+}
+
+@derive(std.Json)
+struct Summary {
+    total_supply: u64,
+    locked_supply: u64,
+    accounts: Vec<bloodmoney.AccountState>,
+}
+
+@derive(std.Json)
+struct Response {
+    checkpoint: str,
+    receipt: Option<str>,
+    summary: str,
+}
+
+@derive(Show)
+enum Error { InvalidRequest, InvalidCheckpoint, HeightExhausted, TimeRegression }
+
+fn apply(move request: Request) -> Response needs { bloodmoney.guest.Runtime } fails { Error, bloodmoney.token.Error, bloodmoney.RuntimeUnavailable } {
+    let (ledger, height, timestamp) = match (move request.genesis, move request.checkpoint) {
+        (.Some(allocations), .None) => (bloodmoney.Ledger.from_genesis(allocations)?, 0u64, 0u64)
+        (.None, .Some(snapshot)) => {
+            if snapshot.version != 1 { fail .InvalidCheckpoint }
+            let height = snapshot.height
+            let timestamp = snapshot.timestamp
+            let .Some(restored) = bloodmoney.Ledger.restore(move snapshot.ledger) else { fail .InvalidCheckpoint }
+            (move restored, height, timestamp)
+        }
+        _ => fail .InvalidRequest
+    }
+
+    let receipt: Option<str> = if request.block is .Some(block) {
+        if height == std.u64.MAX { fail .HeightExhausted }
+        if block.timestamp < timestamp { fail .TimeRegression }
+        height = height + 1
+        timestamp = block.timestamp
+        .Some(std.json.encode(bloodmoney.replay.execute_block(mut ledger, height, block)?))
+    } else {
+        .None
+    }
+
+    let summary = Summary {
+        total_supply: ledger.total_supply(),
+        locked_supply: ledger.locked_supply(),
+        accounts: bloodmoney.account_states(ledger, request.accounts),
+    }
+    let state = Snapshot { version: 1, height, timestamp, ledger: bloodmoney.Ledger.snapshot(move ledger) }
+    Response { checkpoint: std.json.encode(state), receipt: move receipt, summary: std.json.encode(summary) }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { bloodmoney.guest.Runtime } {
+        run_checkpoint()
+    }
+}
+
+fn run_checkpoint() -> u8 needs { std.sys.Stdio, bloodmoney.guest.Runtime } {
+    try {
+        let input = std.sys.Stdio.read_all_bytes(8388608)?.to_str()?
+        let request = std.json.decode<Request>(input)?
+        let result = apply(move request)?
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+        0
+    } catch {
+        Error.TimeRegression => { std.sys.Stdio.eprintln("Block timestamp precedes checkpoint timestamp"); 1 }
+        Error.InvalidRequest | Error.InvalidCheckpoint | Error.HeightExhausted => {
+            std.sys.Stdio.eprintln("Invalid checkpoint request or state")
+            1
+        }
+        bloodmoney.RuntimeUnavailable { .. } => { std.sys.Stdio.eprintln("Contract runtime unavailable"); 1 }
+        _ => { std.sys.Stdio.eprintln("Checkpoint execution failed"); 1 }
+    }
+}

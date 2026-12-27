@@ -1,0 +1,12 @@
+namespace bloodmoney
+
+// The only host inputs escrow policy can read through this service.
+pub service ContractContext {
+    fn caller() -> u64
+    fn block_time() -> u64
+}
+
+priv layer TransactionContext(move signer: u64, move timestamp: u64): ContractContext {
+    fn caller() -> u64 { signer }
+    fn block_time() -> u64 { timestamp }
+}

@@ -1,0 +1,59 @@
+namespace bloodmoney
+
+@derive(std.Json)
+struct Program {
+    priv module: str,
+    priv deployer: u64,
+    priv storage: Vec<u64>,
+}
+
+struct ProgramCall {
+    id: u64,
+    selector: u32,
+    input: Vec<u64>,
+    attached: u64,
+}
+
+fn Ledger.deploy_program(mut ledger: Ledger, signer: u64, nonce: u64, module: str) -> u64 needs { bloodmoney.guest.Runtime } fails { Rejection } {
+    Ledger.check_nonce(ledger, signer, nonce)?
+    if module.is_empty() || module.len() > 131072 { fail .InvalidModule }
+    let words: [u64; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let result = bloodmoney.guest.Runtime.program(1, module, [], mut words, 0, 0, 0, 0, 0, 0)
+    if result == -1 { fail .RuntimeUnavailable }
+    if result != 0 { fail .InvalidModule }
+    let id = ledger.programs.len()
+    if id > std.u64.MAX / 2 { fail .InvalidModule }
+    ledger.programs.push(Program { module: module.clone(), deployer: signer, storage: Vec.filled<u64>(8, 0) })
+    ledger.nonces.insert(signer, nonce + 1)
+    id
+}
+
+fn Ledger.call_program(mut ledger: Ledger, signer: u64, nonce: u64, now: u64, call: ProgramCall) needs { bloodmoney.guest.Runtime } fails { Rejection } {
+    Ledger.check_nonce(ledger, signer, nonce)?
+    if call.id >= ledger.programs.len() { fail .UnknownContract }
+    if call.input.len() > 16 { fail .InvalidGuestResult }
+    if call.attached > ledger.balance(signer) { fail .Token(bloodmoney.token.Error.InsufficientBalance) }
+
+    let available = ledger.balances.program_balance(call.id) + call.attached
+    let program = ledger.programs[call.id]
+    let words: [u64; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    for slot in 0..8 {
+        words[slot] = program.storage[slot]
+    }
+    let result = bloodmoney.guest.Runtime.program(2, program.module, call.input, mut words,
+        signer, program.deployer, now, call.attached, available, call.selector)
+    match result {
+        1 => ()
+        0 => fail .GuestRejected
+        -1 => fail .RuntimeUnavailable
+        -3 => fail .GuestTrapped
+        _ => fail .InvalidGuestResult
+    }
+    try {
+        ledger.balances.commit_program(call.id, signer, call.attached, words[8], words[9])?
+    } catch { e => fail .Token(e) }
+    for slot in 0..8 {
+        ledger.programs[call.id].storage[slot] = words[slot]
+    }
+    ledger.nonces.insert(signer, nonce + 1)
+}

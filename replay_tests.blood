@@ -1,0 +1,49 @@
+namespace bloodmoney.replay
+
+test "block replay carries custody and nonces across gas budgets" {
+    let chain = std.json.decode<Chain>(r#"{
+        "genesis":[{"account":1,"amount":100}],
+        "blocks":[
+            {"timestamp":10,"gas_limit":25,"transactions":[
+                {"signer":1,"nonce":0,"command":{"OpenEscrow":{"payee":2,"amount":40,"deadline":20}}},
+                {"signer":1,"nonce":1,"command":{"Transfer":{"to":2,"amount":10}}}
+            ]},
+            {"timestamp":20,"gas_limit":55,"transactions":[
+                {"signer":1,"nonce":0,"command":{"Transfer":{"to":2,"amount":10}}},
+                {"signer":1,"nonce":1,"command":{"ReleaseEscrow":{"id":0}}},
+                {"signer":1,"nonce":1,"command":{"RefundEscrow":{"id":0}}}
+            ]}
+        ],
+        "accounts":[1,2]
+    }"#)?
+    let result = provide { bloodmoney.guest.Runtime } { replay(chain)? }
+    assert result.blocks[0].height == 1
+    assert result.blocks[0].gas_used == 25
+    assert result.blocks[0].receipts[1].error == .Some("OutOfGas")
+    assert result.blocks[1].height == 2
+    assert result.blocks[1].gas_used == 55
+    assert result.blocks[1].receipts[0].error == .Some("Rejection.StaleNonce")
+    assert result.blocks[1].receipts[1].error == .Some("Rejection.Expired")
+    assert result.blocks[1].receipts[2].status == .Some("EscrowStatus.Refunded")
+    assert result.accounts[0].next_nonce == 2
+    assert result.accounts[0].balance == 100
+    assert result.accounts[1].balance == 0
+    assert result.locked_supply == 0
+    assert result.total_supply == 100
+}
+
+test "an empty block also establishes canonical time" {
+    let chain = std.json.decode<Chain>(r#"{
+        "genesis":[],
+        "blocks":[
+            {"timestamp":10,"gas_limit":0,"transactions":[]},
+            {"timestamp":9,"gas_limit":0,"transactions":[]}
+        ],
+        "accounts":[]
+    }"#)?
+    let rejected = try { let _ = provide { bloodmoney.guest.Runtime } { replay(chain)? }; false } catch {
+        ReplayError.TimeRegression { height, previous, timestamp } => height == 2 && previous == 10 && timestamp == 9
+        _ => false
+    }
+    assert rejected
+}

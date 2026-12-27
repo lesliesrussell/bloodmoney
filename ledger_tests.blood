@@ -1,0 +1,113 @@
+namespace bloodmoney
+
+test "acceptance binds the exact proposal and redemption is single use" {
+    let ledger = Ledger.new()
+    let id = ledger.propose(1, 0, 10, Proposal { subject: 2, claim: "One admission", expires_at: 20 })?
+    assert (try ledger.apply(1, 1, 11, id, .Accept)).is_err()
+    assert (try ledger.apply(2, 0, 11, id, .Redeem)).is_err()
+    assert ledger.next_nonce(2) == 0
+    assert ledger.apply(2, 0, 11, id, .Accept)? == .Active
+    assert (try ledger.apply(1, 1, 12, id, .Revoke)).is_err()
+    assert ledger.apply(2, 1, 12, id, .Redeem)? == .Redeemed
+    assert (try ledger.apply(2, 1, 12, id, .Redeem)).is_err()
+    assert (try ledger.apply(2, 2, 12, id, .Redeem)).is_err()
+    assert ledger.next_nonce(2) == 2
+}
+
+test "revocation and expiry prevent acceptance" {
+    let ledger = Ledger.new()
+    let proposal = Proposal { subject: 2, claim: "One admission", expires_at: 20 }
+    let first = ledger.propose(1, 0, 10, proposal)?
+    let second = ledger.propose(1, 1, 10, proposal)?
+    assert (try ledger.apply(2, 0, 11, first, .Revoke)).is_err()
+    assert ledger.apply(1, 2, 11, first, .Revoke)? == .Revoked
+    assert (try ledger.apply(2, 0, 11, first, .Accept)).is_err()
+    assert (try ledger.apply(2, 0, 20, second, .Accept)).is_err()
+    assert ledger.next_nonce(2) == 0
+}
+
+test "genesis fixes supply and transfers share the oath nonce" {
+    let allocations = [
+        bloodmoney.token.Allocation { account: 1, amount: std.u64.MAX - 1 },
+        bloodmoney.token.Allocation { account: 2, amount: 1 },
+    ]
+    let ledger = Ledger.from_genesis(allocations)?
+    assert ledger.total_supply() == std.u64.MAX
+    let _ = ledger.propose(1, 0, 10, Proposal { subject: 2, claim: "Oath A", expires_at: 20 })?
+    assert (try ledger.transfer(1, 0, 2, 1)).is_err()
+    assert (try ledger.transfer(1, 1, 2, std.u64.MAX)).is_err()
+    assert (try ledger.transfer(1, 1, 1, 1)).is_err()
+    assert ledger.balance(1) == std.u64.MAX - 1
+    assert ledger.balance(2) == 1
+    assert ledger.next_nonce(1) == 1
+    ledger.transfer(1, 1, 2, std.u64.MAX - 1)?
+    assert ledger.balance(1) == 0
+    assert ledger.balance(2) == std.u64.MAX
+    assert ledger.next_nonce(1) == 2
+}
+
+test "invalid genesis cannot create a ledger" {
+    let duplicate = [
+        bloodmoney.token.Allocation { account: 1, amount: 1 },
+        bloodmoney.token.Allocation { account: 1, amount: 2 },
+    ]
+    let overflow = [
+        bloodmoney.token.Allocation { account: 1, amount: std.u64.MAX },
+        bloodmoney.token.Allocation { account: 2, amount: 1 },
+    ]
+    assert (try Ledger.from_genesis(duplicate)).is_err()
+    assert (try Ledger.from_genesis(overflow)).is_err()
+}
+
+test "block budget counts an attempted transfer and protects ledger state" {
+    let ledger = Ledger.from_genesis([bloodmoney.token.Allocation { account: 1, amount: 10 }])?
+    let transactions = [
+        Transaction { signer: 1, nonce: 0, at: 1, command: .Transfer { to: 2, amount: 11 } },
+        Transaction { signer: 1, nonce: 0, at: 1, command: .Transfer { to: 2, amount: 10 } },
+        Transaction { signer: 2, nonce: 0, at: 1, command: .Transfer { to: 1, amount: 10 } },
+    ]
+    let (receipts, gas_used) = provide { bloodmoney.guest.Runtime } { execute(mut ledger, transactions, 30)? }
+    assert receipts[0].error.is_some()
+    assert receipts[1].error.is_none()
+    assert receipts[2].error == .Some("OutOfGas")
+    assert gas_used == 30
+    assert ledger.next_nonce(2) == 0
+    assert ledger.balance(2) == 10
+}
+
+test "escrow isolates funds and settles only once to its fixed payee" {
+    let ledger = Ledger.from_genesis([bloodmoney.token.Allocation { account: 1, amount: 100 }])?
+    let terms = EscrowTerms { payee: 2, amount: 70, deadline: 20 }
+    let id = ledger.open_escrow(1, 0, 10, terms)?
+    assert id == 0
+    assert ledger.balance(1) == 30
+    assert ledger.locked_supply() == 70
+    assert ledger.total_supply() == 100
+    assert (try ledger.open_escrow(1, 1, 11, terms)).is_err()
+    assert (try ledger.transfer(1, 1, 3, 31)).is_err()
+    assert (try ledger.settle_escrow(2, 0, 11, id, .Release)).is_err()
+    assert ledger.next_nonce(1) == 1
+    assert ledger.next_nonce(2) == 0
+
+    assert ledger.settle_escrow(1, 1, 19, id, .Release)? == .Released
+    assert (try ledger.settle_escrow(1, 2, 20, id, .Refund)).is_err()
+    assert ledger.balance(1) == 30
+    assert ledger.balance(2) == 70
+    assert ledger.locked_supply() == 0
+}
+
+test "escrow deadline switches from release to refund" {
+    let ledger = Ledger.from_genesis([bloodmoney.token.Allocation { account: 1, amount: 100 }])?
+    let id = ledger.open_escrow(1, 0, 10, EscrowTerms { payee: 2, amount: 40, deadline: 20 })?
+    let other = ledger.open_escrow(1, 1, 10, EscrowTerms { payee: 2, amount: 20, deadline: 21 })?
+    assert (try ledger.settle_escrow(1, 2, 19, id, .Refund)).is_err()
+    assert (try ledger.settle_escrow(1, 2, 20, id, .Release)).is_err()
+    assert ledger.settle_escrow(1, 2, 20, id, .Refund)? == .Refunded
+    assert ledger.balance(1) == 80
+    assert ledger.balance(2) == 0
+    assert ledger.locked_supply() == 20
+
+    assert ledger.settle_escrow(1, 3, 20, other, .Release)? == .Released
+    assert ledger.balance(2) == 20
+    assert ledger.locked_supply() == 0
+}

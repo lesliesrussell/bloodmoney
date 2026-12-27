@@ -1,0 +1,15 @@
+{
+  "genesis": [{"account": 1, "amount": 100}],
+  "gas_limit": 170,
+  "transactions": [
+    {"signer":1,"nonce":0,"at":100,"command":{"OpenEscrow":{"payee":2,"amount":40,"deadline":110}}},
+    {"signer":2,"nonce":0,"at":101,"command":{"ReleaseEscrow":{"id":0}}},
+    {"signer":1,"nonce":1,"at":102,"command":{"ReleaseEscrow":{"id":0}}},
+    {"signer":1,"nonce":2,"at":103,"command":{"OpenEscrow":{"payee":2,"amount":30,"deadline":110}}},
+    {"signer":1,"nonce":3,"at":109,"command":{"RefundEscrow":{"id":1}}},
+    {"signer":1,"nonce":3,"at":110,"command":{"ReleaseEscrow":{"id":1}}},
+    {"signer":1,"nonce":3,"at":110,"command":{"RefundEscrow":{"id":1}}},
+    {"signer":1,"nonce":4,"at":111,"command":{"RefundEscrow":{"id":1}}}
+  ],
+  "accounts": [1, 2]
+}

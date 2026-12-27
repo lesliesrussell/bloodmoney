@@ -1,0 +1,11 @@
+{
+  "chain_id": "bloodmoney-private-v0-1",
+  "fees": {
+    "treasury": "2",
+    "gas_price": "1"
+  },
+  "accounts": [
+    {"account": "1", "amount": "1000000", "public_key": "REPLACE_WITH_SPONSOR_PUBLIC_KEY"},
+    {"account": "2", "amount": "0", "public_key": "REPLACE_WITH_TREASURY_PUBLIC_KEY"}
+  ]
+}

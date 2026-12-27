@@ -1,0 +1,173 @@
+namespace bloodmoney.token
+
+@derive(std.Json)
+pub struct Allocation {
+    account: u64,
+    amount: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Error { InvalidAllocation, DuplicateAllocation, SupplyOverflow, InvalidTransfer, InsufficientBalance, VaultExists, UnknownVault }
+
+pub linear struct BloodToken {
+    priv amount: u64,
+}
+
+pub struct Balances {
+    priv accounts: Map<u64, u64>,
+    priv supply: u64,
+    priv vaults: Map<u64, u64>,
+    priv locked: u64,
+}
+
+pub fn Balances.empty() -> Balances {
+    Balances { accounts: Map.new<u64, u64>(), supply: 0, vaults: Map.new<u64, u64>(), locked: 0 }
+}
+
+pub fn Balances.from_genesis(allocations: [Allocation]) -> Balances fails { Error } {
+    let state = Balances.empty()
+    for entry in allocations {
+        if entry.account == 0 || entry.amount == 0 { fail .InvalidAllocation }
+        if state.accounts.contains(entry.account) { fail .DuplicateAllocation }
+        if entry.amount > std.u64.MAX - state.supply { fail .SupplyOverflow }
+        state.accounts.insert(entry.account, entry.amount)
+        state.supply = state.supply + entry.amount
+    }
+    state
+}
+
+pub fn Balances.total_supply(state: Balances) -> u64 { state.supply }
+
+pub fn Balances.balance(state: Balances, account: u64) -> u64 {
+    state.accounts.lookup(account) ?? 0
+}
+
+// The caller checks the requested amount before taking custody of the balance.
+priv fn split(move token: BloodToken, amount: u64) -> (BloodToken, BloodToken) {
+    let BloodToken { amount: total } = move token
+    (BloodToken { amount }, BloodToken { amount: total - amount })
+}
+
+priv fn Balances.take_balance(mut state: Balances, account: u64) -> BloodToken {
+    BloodToken { amount: state.accounts.remove(account) ?? 0 }
+}
+
+priv fn Balances.deposit(mut state: Balances, account: u64, move token: BloodToken) {
+    let BloodToken { amount } = move token
+    if amount > 0 {
+        // The deposit and all other balances are bounded by genesis supply.
+        state.accounts.insert(account, state.balance(account) + amount)
+    }
+}
+
+priv fn Balances.withdraw(mut state: Balances, account: u64, amount: u64) -> BloodToken fails { Error } {
+    if account == 0 || amount == 0 { fail .InvalidTransfer }
+    if amount > state.balance(account) { fail .InsufficientBalance }
+
+    let balance = state.take_balance(account)
+    let (payment, change) = split(move balance, amount)
+    state.deposit(account, move change)
+    move payment
+}
+
+pub fn Balances.transfer(mut state: Balances, from_account: u64, to: u64, amount: u64) fails { Error } {
+    if to == 0 || from_account == to { fail .InvalidTransfer }
+    let payment = state.withdraw(from_account, amount)?
+    state.deposit(to, move payment)
+}
+
+pub fn Balances.locked_supply(state: Balances) -> u64 { state.locked }
+
+// Vault keys are assigned by the trusted ledger, which authorizes both operations.
+pub fn Balances.lock(mut state: Balances, vault: u64, account: u64, amount: u64) fails { Error } {
+    if state.vaults.contains(vault) { fail .VaultExists }
+    let payment = state.withdraw(account, amount)?
+    let BloodToken { amount: units } = move payment
+    state.vaults.insert(vault, units)
+    state.locked = state.locked + units
+}
+
+pub fn Balances.release(mut state: Balances, vault: u64, account: u64) fails { Error } {
+    if account == 0 { fail .InvalidTransfer }
+    let .Some(units) = state.vaults.remove(vault) else { fail .UnknownVault }
+    state.locked = state.locked - units
+    state.deposit(account, move BloodToken { amount: units })
+}
+
+@derive(std.Json)
+pub struct BalanceEntry {
+    key: u64,
+    units: u64,
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    accounts: Vec<BalanceEntry>,
+    vaults: Vec<BalanceEntry>,
+    supply: u64,
+}
+
+fn entries(values: Map<u64, u64>) -> Vec<BalanceEntry> {
+    let result: Vec<BalanceEntry> = []
+    for key in values.keys_view() {
+        result.push(BalanceEntry { key, units: values.lookup(key) ?? 0 })
+    }
+    move result
+}
+
+pub fn Balances.snapshot(state: Balances) -> Snapshot {
+    Snapshot { accounts: entries(state.accounts), vaults: entries(state.vaults), supply: state.supply }
+}
+
+pub fn Balances.restore(snapshot: Snapshot) -> Option<Balances> {
+    let state = Balances.empty()
+    let remaining = snapshot.supply
+    for entry in snapshot.accounts {
+        if entry.key == 0 || entry.units == 0 || entry.units > remaining || state.accounts.contains(entry.key) {
+            return .None
+        }
+        state.accounts.insert(entry.key, entry.units)
+        remaining = remaining - entry.units
+    }
+    state.locked = remaining
+    for entry in snapshot.vaults {
+        if entry.units == 0 || entry.units > remaining || state.vaults.contains(entry.key) { return .None }
+        state.vaults.insert(entry.key, entry.units)
+        remaining = remaining - entry.units
+    }
+    if remaining != 0 { return .None }
+    state.supply = snapshot.supply
+    .Some(move state)
+}
+
+pub fn Balances.vault_count(state: Balances) -> u64 { state.vaults.len() }
+pub fn Balances.is_funded(state: Balances, id: u64) -> bool { state.vaults.contains(id) }
+
+// Program vaults occupy the descending half of the vault key space.
+pub fn Balances.program_balance(state: Balances, id: u64) -> u64 {
+    state.vaults.lookup(std.u64.MAX - id) ?? 0
+}
+
+pub fn Balances.commit_program(mut state: Balances, id: u64, caller: u64, attached: u64, recipient: u64, payout: u64) fails { Error } {
+    if attached > state.balance(caller) { fail .InsufficientBalance }
+    let available = state.program_balance(id) + attached
+    if payout > available { fail .InsufficientBalance }
+    if payout > 0 && recipient == 0 { fail .InvalidTransfer }
+
+    if attached > 0 {
+        let funding = state.withdraw(caller, attached)?
+        let BloodToken { amount: units } = move funding
+        state.locked = state.locked + units
+    }
+    let key = std.u64.MAX - id
+    let change = available - payout
+    if change == 0 {
+        let _ = state.vaults.remove(key)
+    } else {
+        state.vaults.insert(key, change)
+    }
+    if payout > 0 {
+        state.locked = state.locked - payout
+        state.deposit(recipient, move BloodToken { amount: payout })
+    }
+}

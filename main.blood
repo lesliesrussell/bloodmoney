@@ -1,0 +1,224 @@
+namespace bloodmoney
+
+@derive(std.Json)
+struct Transaction {
+    signer: u64,
+    nonce: u64,
+    at: u64,
+    command: Command,
+}
+
+@derive(std.Json)
+enum Command {
+    Propose { subject: u64, claim: str, expires_at: u64 },
+    Accept { id: u64 },
+    Redeem { id: u64 },
+    Revoke { id: u64 },
+    Transfer { to: u64, amount: u64 },
+    OpenEscrow { payee: u64, amount: u64, deadline: u64 },
+    ReleaseEscrow { id: u64 },
+    RefundEscrow { id: u64 },
+    DeployEscrow { wasm: str },
+    FundContract { contract: u64, payee: u64, amount: u64, deadline: u64 },
+    CallContract { id: u64, action: u32 },
+    Deploy { wasm: str },
+    RegisterAccount { account: u64, public_key: str, amount: u64 },
+    Call { id: u64, selector: u32, input: Vec<u64>, attached: u64 },
+}
+
+@derive(std.Json)
+struct Receipt {
+    oath: Option<u64>,
+    @std.Json(omit_empty) contract: Option<u64> = .None,
+    @std.Json(omit_empty) escrow: Option<u64> = .None,
+    status: Option<str>,
+    error: Option<str>,
+    @std.Json(omit_empty) fee: Option<u64> = .None,
+}
+
+@derive(std.Json)
+struct Block {
+    genesis: Vec<bloodmoney.token.Allocation>,
+    gas_limit: u64,
+    transactions: Vec<Transaction>,
+    accounts: Vec<u64>,
+}
+
+@derive(std.Json)
+struct AccountState {
+    account: u64,
+    balance: u64,
+    next_nonce: u64,
+}
+
+@derive(std.Json)
+struct BlockResult {
+    receipts: Vec<Receipt>,
+    gas_used: u64,
+    total_supply: u64,
+    locked_supply: u64,
+    accounts: Vec<AccountState>,
+}
+
+fn Command.cost(command: Command) -> u64 {
+    match command {
+        .Propose { claim, .. } => {
+            // Saturate the charge at the maximum accepted claim size.
+            20 + std.num.min(claim.len(), 4096)
+        }
+        .Accept { .. } | .Redeem { .. } | .Revoke { .. } => 10
+        .Transfer { .. } => 15
+        .RegisterAccount { .. } => 100
+        .OpenEscrow { .. } | .FundContract { .. } => 25
+        .DeployEscrow { wasm } | .Deploy { wasm } => 100 + std.num.min(wasm.len(), 131072)
+        .CallContract { .. } | .Call { .. } => 10000
+        .ReleaseEscrow { .. } | .RefundEscrow { .. } => 20
+    }
+}
+
+struct BlockGas {
+    limit: u64,
+    used: u64 = 0,
+}
+
+fn BlockGas.charge(mut gas: BlockGas, command: Command) -> bool {
+    let cost = command.cost()
+    if cost > gas.limit - gas.used { return false }
+    gas.used = gas.used + cost
+    true
+}
+
+fn submit(mut ledger: Ledger, signer: u64, nonce: u64, at: u64, command: Command) -> Receipt needs { bloodmoney.guest.Runtime } fails { Rejection } {
+    let (id, status) = match command {
+        .Propose { subject, claim, expires_at } => {
+            let proposal = Proposal { subject, claim: claim.clone(), expires_at }
+            let id = ledger.propose(signer, nonce, at, proposal)?
+            (id, Status.Proposed)
+        }
+        .Accept { id } => (id, ledger.apply(signer, nonce, at, id, .Accept)?)
+        .Redeem { id } => (id, ledger.apply(signer, nonce, at, id, .Redeem)?)
+        .Revoke { id } => (id, ledger.apply(signer, nonce, at, id, .Revoke)?)
+        .RegisterAccount { account, public_key, amount } => {
+            Ledger.register_account(mut ledger, signer, nonce, account, public_key, amount)?
+            return Receipt { oath: .None, status: .Some("AccountRegistered"), error: .None }
+        }
+        .Deploy { wasm } => {
+            let id = Ledger.deploy_program(mut ledger, signer, nonce, wasm)?
+            return Receipt { oath: .None, contract: .Some(id), status: .Some("Deployed"), error: .None }
+        }
+        .Call { id, selector, input, attached } => {
+            let call = ProgramCall { id, selector, input: input.clone(), attached }
+            Ledger.call_program(mut ledger, signer, nonce, at, call)?
+            return Receipt { oath: .None, contract: .Some(id), status: .Some("Called"), error: .None }
+        }
+        .DeployEscrow { wasm } => {
+            let id = ledger.deploy_escrow(signer, nonce, wasm)?
+            return Receipt { oath: .None, contract: .Some(id), status: .Some("Deployed"), error: .None }
+        }
+        .FundContract { contract, payee, amount, deadline } => {
+            let id = ledger.fund_contract(signer, nonce, at, EscrowTerms { payee, amount, deadline }, contract)?
+            return escrow_receipt(id, .Funded)
+        }
+        .CallContract { id, action } => {
+            let status = ledger.call_contract(signer, nonce, at, id, action)?
+            return escrow_receipt(id, status)
+        }
+        .OpenEscrow { payee, amount, deadline } => {
+            let id = ledger.open_escrow(signer, nonce, at, EscrowTerms { payee, amount, deadline })?
+            return escrow_receipt(id, .Funded)
+        }
+        .ReleaseEscrow { id } => {
+            let status = ledger.settle_escrow(signer, nonce, at, id, .Release)?
+            return escrow_receipt(id, status)
+        }
+        .RefundEscrow { id } => {
+            let status = ledger.settle_escrow(signer, nonce, at, id, .Refund)?
+            return escrow_receipt(id, status)
+        }
+        .Transfer { to, amount } => {
+            ledger.transfer(signer, nonce, to, amount)?
+            return Receipt { oath: .None, status: .Some("Transferred"), error: .None }
+        }
+    }
+    Receipt { oath: .Some(id), status: .Some("$status"), error: .None }
+}
+
+fn escrow_receipt(id: u64, status: EscrowStatus) -> Receipt {
+    Receipt { oath: .None, escrow: .Some(id), status: .Some("$status"), error: .None }
+}
+
+fn rejected(error: str) -> Receipt {
+    Receipt { oath: .None, status: .None, error: .Some(error.clone()) }
+}
+
+@derive(Show)
+struct RuntimeUnavailable {}
+
+fn dispatch(mut ledger: Ledger, signer: u64, nonce: u64, at: u64, command: Command) -> Receipt needs { bloodmoney.guest.Runtime } fails { RuntimeUnavailable } {
+    try { submit(mut ledger, signer, nonce, at, command)? } catch {
+        Rejection.RuntimeUnavailable => fail RuntimeUnavailable {}
+        e => rejected("$e")
+    }
+}
+
+fn execute(mut ledger: Ledger, transactions: [Transaction], gas_limit: u64) -> (Vec<Receipt>, u64) needs { bloodmoney.guest.Runtime } fails { RuntimeUnavailable } {
+    let receipts: Vec<Receipt> = []
+    let now: u64 = 0
+    let gas = BlockGas { limit: gas_limit }
+    for tx in transactions {
+        let receipt = if tx.at < now {
+            rejected("TimeRegression")
+        } else if !gas.charge(tx.command) {
+            rejected("OutOfGas")
+        } else {
+            now = tx.at
+            dispatch(mut ledger, tx.signer, tx.nonce, tx.at, tx.command)?
+        }
+        receipts.push(move receipt)
+    }
+    (move receipts, gas.used)
+}
+
+fn account_states(ledger: Ledger, requested: [u64]) -> Vec<AccountState> {
+    let accounts: Vec<AccountState> = []
+    for account in requested {
+        accounts.push(AccountState {
+            account,
+            balance: ledger.balance(account),
+            next_nonce: ledger.next_nonce(account),
+        })
+    }
+    move accounts
+}
+
+fn execute_block(block: Block) -> BlockResult needs { bloodmoney.guest.Runtime } fails { bloodmoney.token.Error, RuntimeUnavailable } {
+    let ledger = Ledger.from_genesis(block.genesis)?
+    let (receipts, gas_used) = execute(mut ledger, block.transactions, block.gas_limit)?
+    BlockResult {
+        receipts: move receipts,
+        gas_used,
+        total_supply: ledger.total_supply(),
+        locked_supply: ledger.locked_supply(),
+        accounts: account_states(ledger, block.accounts),
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad, bloodmoney.token.Error, RuntimeUnavailable } {
+    provide { bloodmoney.guest.Runtime } {
+        run_batch()?
+    }
+}
+
+fn run_batch() needs { std.sys.Stdio, bloodmoney.guest.Runtime } fails { std.sys.IoError, std.Malformed, std.json.Bad, bloodmoney.token.Error, RuntimeUnavailable } {
+    let input = std.sys.Stdio.read_all_bytes(1048576)?.to_str()?
+    let output = if input.trim().starts_with("[") {
+        let transactions = std.json.decode<Vec<Transaction>>(input)?
+        let ledger = Ledger.new()
+        let (receipts, _) = execute(mut ledger, transactions, std.u64.MAX)?
+        std.json.encode(receipts)
+    } else {
+        let block = std.json.decode<Block>(input)?
+        std.json.encode(execute_block(block)?)
+    }
+    std.sys.Stdio.write_out("$output\n")?
+}

@@ -1,0 +1,10 @@
+namespace escrow_guest
+
+// Return 1 to release, 2 to refund, or 0 to reject.
+@export("bloodmoney_settle_v1")
+pub fn settle(caller: u64, block_time: u64, depositor: u64, deadline: u64, action: u32) -> u32 {
+    if caller != depositor { return 0 }
+    if action == 1 && block_time < deadline { return 1 }
+    if action == 2 && block_time >= deadline { return 2 }
+    0
+}

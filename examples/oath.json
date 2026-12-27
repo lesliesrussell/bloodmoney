@@ -1,0 +1,8 @@
+[
+  {"signer":1,"nonce":0,"at":100,"command":{"Propose":{"subject":2,"claim":"One admission","expires_at":500}}},
+  {"signer":1,"nonce":1,"at":101,"command":{"Accept":{"id":0}}},
+  {"signer":2,"nonce":0,"at":101,"command":{"Accept":{"id":0}}},
+  {"signer":2,"nonce":1,"at":102,"command":{"Redeem":{"id":0}}},
+  {"signer":2,"nonce":1,"at":102,"command":{"Redeem":{"id":0}}},
+  {"signer":2,"nonce":2,"at":103,"command":{"Redeem":{"id":0}}}
+]

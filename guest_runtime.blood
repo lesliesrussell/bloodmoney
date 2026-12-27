@@ -1,0 +1,14 @@
+namespace bloodmoney.guest
+
+pub extern service Runtime {
+    fn program(mode: u32, module: [u8], input: [u64], mut output: [u64], caller: u64, deployer: u64, time: u64, attached: u64, available: u64, selector: u32) -> i32 = "bloodmoney_invoke_program"
+    fn invoke(mode: u32, module: [u8], caller: u64, time: u64, depositor: u64, deadline: u64, action: u32) -> i32 = "bloodmoney_invoke_guest"
+}
+
+pub fn validate(module: str) -> i32 needs { Runtime } {
+    Runtime.invoke(1, module, 0, 0, 0, 0, 0)
+}
+
+pub fn settle(module: str, caller: u64, time: u64, depositor: u64, deadline: u64, action: u32) -> i32 needs { Runtime } {
+    Runtime.invoke(2, module, caller, time, depositor, deadline, action)
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "bloodmoney"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    entry: "bloodmoney.main"
+    caps: [.Stdio]
+    ffi: Ffi { symbols: ["bloodmoney_invoke_guest", "bloodmoney_invoke_program"], common: Link { c_sources: ["runtime/bridge.c"] } }
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "vesting_guest"
+    version: "0.1.0"
+    toolchain: "0.0.23"
+    caps: []
+    ffi: Ffi {
+        symbols: ["bloodmoney_call_v1", "bloodmoney_input_v1", "bloodmoney_load_v1", "bloodmoney_store_v1", "bloodmoney_pay_v1"]
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

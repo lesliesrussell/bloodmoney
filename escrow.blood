@@ -1,0 +1,63 @@
+namespace bloodmoney
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum EscrowStatus { Funded, Released, Refunded }
+
+@derive(Copy, Eq, Show)
+pub enum EscrowAction { Release, Refund }
+
+pub struct EscrowTerms {
+    payee: u64,
+    amount: u64,
+    deadline: u64,
+}
+
+namespace bloodmoney.escrow
+
+pub enum Payout { ToPayee, ToDepositor }
+
+@derive(std.Json)
+pub struct State {
+    priv depositor: u64,
+    priv payee: u64,
+    priv deadline: u64,
+    priv contract: Option<u64> = .None,
+    priv status: bloodmoney.EscrowStatus,
+}
+
+pub fn State.open(terms: bloodmoney.EscrowTerms, contract: Option<u64>) -> State needs { bloodmoney.ContractContext } fails { bloodmoney.Rejection } {
+    let depositor = bloodmoney.ContractContext.caller()
+    let now = bloodmoney.ContractContext.block_time()
+    if terms.payee == 0 || terms.payee == depositor || terms.amount == 0 || terms.deadline <= now {
+        fail .InvalidEscrow
+    }
+    State { depositor, payee: terms.payee, deadline: terms.deadline, contract, status: .Funded }
+}
+
+pub fn State.settlement(escrow: State, action: bloodmoney.EscrowAction) -> Payout needs { bloodmoney.ContractContext } fails { bloodmoney.Rejection } {
+    let signer = bloodmoney.ContractContext.caller()
+    let now = bloodmoney.ContractContext.block_time()
+    if signer != escrow.depositor { fail .Unauthorized }
+    if escrow.status != .Funded { fail .InvalidTransition }
+    match action {
+        .Release => {
+            if now >= escrow.deadline { fail .Expired }
+            .ToPayee
+        }
+        .Refund => {
+            if now < escrow.deadline { fail .EscrowNotMature }
+            .ToDepositor
+        }
+    }
+}
+
+
+// The ledger records the terminal status after committing the vault payout.
+pub fn State.record_settlement(mut escrow: State, payout: Payout) -> bloodmoney.EscrowStatus {
+    let status: bloodmoney.EscrowStatus = match payout {
+        .ToPayee => .Released
+        .ToDepositor => .Refunded
+    }
+    escrow.status = status
+    status
+}

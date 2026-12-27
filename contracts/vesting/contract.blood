@@ -1,0 +1,33 @@
+namespace vesting_guest
+
+extern service Host {
+    fn input(index: u32) -> u64 = "bloodmoney_input_v1"
+    fn load(slot: u32) -> u64 = "bloodmoney_load_v1"
+    fn store(slot: u32, value: u64) = "bloodmoney_store_v1"
+    fn pay(account: u64, amount: u64) = "bloodmoney_pay_v1"
+}
+
+@export("bloodmoney_call_v1")
+pub fn call(caller: u64, deployer: u64, now: u64, attached: u64, available: u64, selector: u32) -> u32 needs { Host } {
+    let status = Host.load(0)
+    if selector == 1 {
+        if caller != deployer || status != 0 || attached == 0 { return 0 }
+        let beneficiary = Host.input(0)
+        let unlock_at = Host.input(1)
+        if beneficiary == 0 || unlock_at <= now { return 0 }
+        Host.store(0, 1)
+        Host.store(1, beneficiary)
+        Host.store(2, unlock_at)
+        return 1
+    }
+
+    if selector == 2 && status == 1 && attached == 0 {
+        let beneficiary = Host.load(1)
+        if caller != beneficiary || now < Host.load(2) { return 0 }
+        Host.pay(beneficiary, available)
+        Host.store(0, 2)
+        return 1
+    }
+
+    0
+}
