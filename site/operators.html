@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Set up, observe, and recover a BloodMoney private testnet validator.">
+  <meta name="theme-color" content="#141927">
+  <title>Operator guide — BloodMoney</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="header"><div class="shell bar">
+  <a class="wordmark" href="./"><span class="mark" aria-hidden="true">✦</span>Blood<span>Money</span></a>
+  <nav aria-label="Main navigation"><a href="./#platform">Platform</a><a href="./#token">BloodToken</a><a href="./#builders">Developers</a><a class="nav-cta" aria-current="page" href="./operators.html">Operator guide</a></nav>
+</div></header>
+<main id="main">
+  <div class="guide-header"><div class="shell"><p class="kicker">Private testnet / v0.1</p><h1>Operate a validator.</h1><p class="lead">Build a release, initialize a shared genesis, and verify recovery across four validators.</p></div></div>
+  <div class="shell guide-layout">
+    <nav class="guide-nav" aria-label="Guide sections"><a href="#build">Build</a><a href="#genesis">Genesis</a><a href="#start">Start and inspect</a><a href="#wallet">Register a wallet</a><a href="#recover">Back up and recover</a></nav>
+    <div class="guide-content">
+      <section id="build"><h2>Build and verify the bundle.</h2><p>From the BloodMoney checkout, use the release builder with Blood, Rust, Go, Node.js 22.16 or newer, and a compatible WASM linker. The native build targets the current operating system and CPU. The v0.1 rehearsal was verified on macOS arm64.</p><pre><code>sh release/build.sh</code></pre><p>Verify the archive checksum against the value supplied by the coordinator before extracting. In the extracted bundle, run <code>node release/operator.mjs verify</code> to verify its contents.</p></section>
+      <section id="genesis"><h2>Initialize one shared genesis.</h2><p>Generate separate public keys for the faucet sponsor and treasury. Fill in the release’s <code>genesis.example.json</code> with those keys and a unique chain ID. The coordinator runs the initializer once and gives each operator their own validator home through a secure transfer.</p><pre><code>node release/operator.mjs init ./rehearsal ./genesis.json \
+  validator1.example validator2.example validator3.example validator4.example</code></pre><p>Omit the hosts for a four-process loopback rehearsal. For separate machines, share the public genesis documents and use the generated peer topology. The private validator keys stay with their respective operators.</p></section>
+      <section id="start"><h2>Start and inspect a node.</h2><pre><code>node release/operator.mjs start ./rehearsal/node0
+node release/operator.mjs status ./rehearsal/node0
+node release/operator.mjs query ./rehearsal/node0 /account/1</code></pre><p>Run the status and query commands in another terminal. Status includes consensus height, application height, catch-up status, and application hash. Compare hashes at the same finalized height.</p></section>
+      <section id="wallet"><h2>Register and fund a wallet.</h2><p>Pick a fresh nonzero account ID. The wallet signs a registration proof and the sponsor signs the funding transaction. Replace <code>0</code> with the sponsor’s current nonce.</p><pre><code>node tools/wallet.mjs keygen developer.pem
+node tools/wallet.mjs registration genesis.json developer.pem \
+  1 42 60 &gt; registration.json
+node tools/faucet.mjs genesis.json sponsor.pem \
+  1 0 registration.json &gt; registration-tx.json
+node release/operator.mjs submit ./rehearsal/node0 registration-tx.json</code></pre><p>Wait for the registration block to finalize before submitting a transaction from account 42. Faucet grants use the sponsor’s existing BloodToken. Fund larger deployments with a separate signed transfer after registration.</p></section>
+      <section id="recover"><h2>Back up and recover.</h2><p>Stop the node supervisor before taking a backup. Preserve the complete validator home, including the application database, consensus data, key, and current signing state. Store backups securely and keep the validator key active on only one machine.</p><p>For a restart rehearsal, stop one validator, finalize a transaction with the other three, and restart the stopped validator from its existing home. Compare the application hash, receipts, and balances once it catches up. <a href="https://github.com/cometbft/cometbft/blob/main/spec/consensus/signing.md">CometBFT signing rules ↗</a></p></section>
+    </div>
+  </div>
+</main>
+<footer class="footer"><div class="shell footer-layout"><a class="wordmark" href="./"><span class="mark" aria-hidden="true">✦</span>Blood<span>Money</span></a><a href="./">Back to the platform ↗</a></div></footer>
+</body>
+</html>

@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141927">
+  <meta name="description" content="BloodMoney is a smart-contract platform for programs written in Blood. Explore BloodToken, metered execution, and the v0.1 private testnet.">
+  <title>BloodMoney — Money, in Blood.</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="header">
+  <div class="shell bar">
+    <a class="wordmark" href="./" aria-label="BloodMoney home"><span class="mark" aria-hidden="true">✦</span>Blood<span>Money</span></a>
+    <nav aria-label="Main navigation">
+      <a href="#platform">Platform</a><a href="#token">BloodToken</a><a href="#builders">Developers</a><a class="nav-cta" href="./operators.html">Run a node <span aria-hidden="true">↗</span></a>
+    </nav>
+  </div>
+</header>
+<main id="main">
+  <section class="hero">
+    <div class="shell hero-layout">
+      <div class="hero-copy">
+        <p class="status"><span></span> v0.1 <span class="status-divider">/</span> Private testnet</p>
+        <h1>Money,<br><em>in Blood.</em></h1>
+        <p class="hero-deck">A smart-contract platform for programs written in <strong>Blood</strong>. Write the rules, move BloodToken, and replay the ledger to check the result.</p>
+        <div class="actions"><a class="button primary" href="#platform">Explore the platform <span aria-hidden="true">↓</span></a><a class="button outline" href="#builders">Build a contract <span aria-hidden="true">↗</span></a></div>
+      </div>
+      <figure class="hero-art">
+        <img src="./assets/transaction-print.webp" width="1536" height="1024" fetchpriority="high" alt="Screen-print illustration of a black coin in motion above punched transaction cards and looping cables.">
+        <figcaption><span>FIG. 01</span> <span>A transaction in motion</span></figcaption>
+      </figure>
+    </div>
+    <div class="signal"><div class="shell signal-line"><span><b>✦</b> Contracts in Blood</span><span><b>✦</b> Metered WebAssembly</span><span><b>✦</b> CometBFT consensus</span><span><b>✦</b> Native BloodToken</span></div></div>
+  </section>
+
+  <section class="paper section" id="platform">
+    <div class="shell">
+      <div class="section-head">
+        <div><p class="kicker">The platform</p><h2>Make the rules.<br>Verify the result.</h2></div>
+        <p>Blood compiles your contract to WebAssembly. BloodMoney supplies a scoped execution environment. Validators execute the same ordered transactions and commit the resulting ledger state.</p>
+      </div>
+      <div class="process">
+        <article><span class="step" aria-hidden="true">01</span><h3>Sign</h3><p>An Ed25519 envelope binds a command to its chain, account, nonce, and gas limit. A new wallet can register on-chain with a sponsor.</p></article>
+        <article><span class="step" aria-hidden="true">02</span><h3>Execute</h3><p>Each generic contract gets its own storage and BloodToken vault. WASM instructions and host calls share a fuel budget. A failed call rolls back its storage writes and payouts.</p></article>
+        <article><span class="step" aria-hidden="true">03</span><h3>Verify</h3><p>CometBFT validators order blocks and run them independently. The application hash commits to ledger state. Replay rebuilds state and receipts from genesis.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="token section" id="token">
+    <div class="shell token-layout">
+      <div><p class="kicker">The native asset</p><h2>Meet<br>BloodToken<span>.</span></h2><p class="lead">One asset for transfers, contract vaults, and transaction fees.</p></div>
+      <div class="token-notes">
+        <article><h3>Supply starts at genesis.</h3><p>Genesis sets the initial balances and total supply. Transfers, fees, and contract payouts move existing units between accounts and vaults.</p></article>
+        <article><h3>Contracts can hold it.</h3><p>Attach BloodToken to a call. A successful call can commit the attachment, storage changes, and a payout together. The payout can only draw from the contract’s available funds.</p></article>
+        <article><h3>Execution can cost it.</h3><p>On a fee-enabled chain, genesis sets the gas price and treasury. An admitted transaction pays its fee and consumes its nonce even if the call fails. Admission failures pay nothing.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section class="paper section" id="builders">
+    <div class="shell">
+      <div class="section-head">
+        <div><p class="kicker">For developers</p><h2>Put a promise<br>in code.</h2></div>
+        <p>Deploy a Blood contract as a separate WASM module. Start with escrow or vesting, then implement your own rules with the generic <code>Deploy</code> and <code>Call</code> transactions.</p>
+      </div>
+      <div class="lab">
+        <div class="lab-code">
+          <div class="panel-label">VESTING <span>BLOOD / WASM</span></div>
+          <pre><code><span class="comment">// From the beneficiary claim path</span>
+<span class="kw">let</span> beneficiary = Host.load(1)
+<span class="kw">if</span> caller != beneficiary || now &lt; Host.load(2) {
+    <span class="kw">return</span> 0
+}
+Host.pay(beneficiary, available)
+Host.store(0, 2)
+<span class="kw">return</span> 1</code></pre>
+          <p class="lab-note">The v1 ABI gives each contract eight persistent 64-bit slots, up to 16 input words, and one payout per call.</p>
+        </div>
+        <div class="lab-demo">
+          <div class="panel-label">VESTING IN PRACTICE</div>
+          <h3>Which claim goes through?</h3>
+          <p>A contract holds 40 units for its beneficiary until block time 110.</p>
+          <div class="toggles" role="group" aria-label="Claim timing">
+            <button type="button" aria-pressed="true" data-claim="early">Before unlock</button>
+            <button type="button" aria-pressed="false" data-claim="ready">At unlock</button>
+          </div>
+          <div class="verdict" aria-live="polite"><strong id="claim-result">REJECTED</strong><p id="claim-detail">Block time 109. The vault still holds all 40 units.</p></div>
+          <p class="lab-note">Illustrative execution. On a fee-enabled chain, an admitted early claim still pays a fee.</p>
+          <noscript><p>At block time 110, the beneficiary’s claim succeeds and the vault pays 40 units.</p></noscript>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="testnet section" id="testnet">
+    <div class="shell testnet-layout">
+      <div><p class="kicker">Private testnet / v0.1</p><h2>Run it.<br>Break it.<br>Replay it.</h2></div>
+      <div><p class="lead">The packaged macOS arm64 release passed a four-validator rehearsal on one machine. That run covered wallet onboarding, token fees, vesting, and catch-up after a validator restart.</p><p>The next validation is a separate-host rehearsal with an outside operator. The operator guide covers genesis setup, node status, backups, and recovery.</p><a class="button primary" href="./operators.html">Read the operator guide <span aria-hidden="true">↗</span></a></div>
+    </div>
+  </section>
+
+  <section class="paper section faq" id="faq">
+    <div class="shell faq-layout">
+      <div><p class="kicker">Questions</p><h2>Good to know.</h2></div>
+      <div>
+        <details open><summary>What’s the difference between Blood and BloodMoney?</summary><p>Blood is the programming language. BloodMoney is the platform that executes Blood contracts, maintains ledger state, and coordinates validators. <a href="https://blood.fast/">Explore the Blood language ↗</a></p></details>
+        <details><summary>Can I join with a fresh wallet?</summary><p>Yes. The wallet proves control of its new Ed25519 key. An existing account sponsors the registration and can fund it in the same transaction. The new key becomes eligible to sign for the account in the next block.</p></details>
+        <details><summary>What kind of network is available?</summary><p>v0.1 is a private testnet release with a fixed validator set. The operator workflow uses a shared genesis and catch-up by block replay. Public access and a mainnet launch have no announced date.</p></details>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="footer"><div class="shell footer-layout"><a class="wordmark" href="./"><span class="mark" aria-hidden="true">✦</span>Blood<span>Money</span></a><a href="./operators.html">Operator guide ↗</a><a href="#main">Back to top ↑</a></div></footer>
+</body>
+</html>
